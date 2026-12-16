@@ -18,12 +18,14 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bougou/go-ipmi/pkg/bmc"
 	"github.com/bougou/go-ipmi/pkg/clock"
@@ -36,22 +38,25 @@ import (
 	"go.yaml.in/yaml/v2"
 )
 
-// pmbusTestAnswers are a real power supply's answers, read through a shelf's
-// BMC.
+// pmbusTestAnswers are a real power supply's answers, read through a shelf's BMC, with a made-up serial.
 var pmbusTestAnswers = map[uint8][]byte{
-	pmbusVoutMode:  {0x17},
-	pmbusReadVin:   {0xc7, 0xf1},
-	pmbusReadIin:   {0x59, 0xc1},
-	pmbusReadVout:  {0x8c, 0x18},
-	pmbusReadIout:  {0xa1, 0xd2},
-	pmbusReadTemp1: {0x2a, 0x00},
-	pmbusReadTemp2: {0x30, 0x00},
-	pmbusReadFan1:  {0xe4, 0x28},
-	pmbusReadPout:  {0x08, 0xf2},
-	pmbusReadPin:   {0x64, 0xf2},
-	pmbusMfrID:     pmbusTestText("\x0aSUPERMICRO\xd9"),
-	pmbusMfrModel:  pmbusTestText("\x0cPWS-1K23A-1R0"),
-	pmbusMfrSerial: pmbusTestText("\x0fP1K2ACN52PB2493\x9c"),
+	pmbusVoutMode:   {0x17},
+	pmbusReadVin:    {0xc7, 0xf1},
+	pmbusReadIin:    {0x59, 0xc1},
+	pmbusReadVout:   {0x8c, 0x18},
+	pmbusReadIout:   {0xa1, 0xd2},
+	pmbusReadTemp1:  {0x2a, 0x00},
+	pmbusReadTemp2:  {0x30, 0x00},
+	pmbusReadFan1:   {0xe4, 0x28},
+	pmbusReadPout:   {0x08, 0xf2},
+	pmbusReadPin:    {0x64, 0xf2},
+	pmbusReadEin:    {0x06, 0x8a, 0x37, 0xa7, 0x2c, 0xe7, 0x54},
+	pmbusReadEout:   {0x06, 0x10, 0x2f, 0x8e, 0x2c, 0xe7, 0x54},
+	pmbusMfrPinMax:  {0x4f, 0x11},
+	pmbusMfrPoutMax: {0xe8, 0x03},
+	pmbusMfrID:      pmbusTestText("\x0aSUPERMICRO\xd9"),
+	pmbusMfrModel:   pmbusTestText("\x0cPWS-1K23A-1R0"),
+	pmbusMfrSerial:  pmbusTestText("\x0fP1K2AXX00XX0000\x9c"),
 }
 
 // pmbusTestText pads an answer to the 32 bytes asked for, as the BMC does.
@@ -69,10 +74,13 @@ const pmbusExpected = `
 ipmi_psu_fan_speed_rpm{psu="1"} 7296
 # HELP ipmi_psu_info Constant metric with value '1' naming a power supply's maker, model and serial number.
 # TYPE ipmi_psu_info gauge
-ipmi_psu_info{manufacturer="SUPERMICRO",model="PWS-1K23A-1R",psu="1",serial="P1K2ACN52PB2493"} 1
+ipmi_psu_info{manufacturer="SUPERMICRO",model="PWS-1K23A-1R",psu="1",serial="P1K2AXX00XX0000"} 1
 # HELP ipmi_psu_input_amperes Current a power supply draws at its input, in amperes.
 # TYPE ipmi_psu_input_amperes gauge
 ipmi_psu_input_amperes{psu="1"} 1.34765625
+# HELP ipmi_psu_input_joules_total Energy a power supply has drawn at its input since the exporter first read it, in joules.
+# TYPE ipmi_psu_input_joules_total counter
+ipmi_psu_input_joules_total{psu="1"} 0
 # HELP ipmi_psu_input_volts Voltage at a power supply's input.
 # TYPE ipmi_psu_input_volts gauge
 ipmi_psu_input_volts{psu="1"} 113.75
@@ -82,6 +90,9 @@ ipmi_psu_input_watts{psu="1"} 153
 # HELP ipmi_psu_output_amperes Current a power supply delivers on its main output, in amperes.
 # TYPE ipmi_psu_output_amperes gauge
 ipmi_psu_output_amperes{psu="1"} 10.515625
+# HELP ipmi_psu_output_joules_total Energy a power supply has delivered at its output since the exporter first read it, in joules.
+# TYPE ipmi_psu_output_joules_total counter
+ipmi_psu_output_joules_total{psu="1"} 0
 # HELP ipmi_psu_output_volts Voltage of a power supply's main output.
 # TYPE ipmi_psu_output_volts gauge
 ipmi_psu_output_volts{psu="1"} 12.2734375
@@ -98,8 +109,8 @@ ipmi_up{collector="pmbus"} 1
 `
 
 var pmbusMetricNames = []string{
-	"ipmi_psu_fan_speed_rpm", "ipmi_psu_info", "ipmi_psu_input_amperes", "ipmi_psu_input_volts", "ipmi_psu_input_watts",
-	"ipmi_psu_output_amperes", "ipmi_psu_output_volts", "ipmi_psu_output_watts", "ipmi_psu_temperature_celsius", "ipmi_up",
+	"ipmi_psu_fan_speed_rpm", "ipmi_psu_info", "ipmi_psu_input_amperes", "ipmi_psu_input_joules_total", "ipmi_psu_input_volts", "ipmi_psu_input_watts",
+	"ipmi_psu_output_amperes", "ipmi_psu_output_joules_total", "ipmi_psu_output_volts", "ipmi_psu_output_watts", "ipmi_psu_temperature_celsius", "ipmi_up",
 }
 
 // pmbusTestCollector is the exporter's collector for a module running pmbus.
@@ -199,5 +210,61 @@ func TestPowerSuppliesConfig(t *testing.T) {
 	want := []PowerSupplyConfig{{Bus: 0x03, Address: 0x78}, {Name: "rear", Bus: 0x03, Address: 0x7a}}
 	if got := c.Modules["shelf"].PowerSupplies; !slices.Equal(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+// TestPMBusEnergy: joules add up across readings, whatever the supply's own totals do in between.
+func TestPMBusEnergy(t *testing.T) {
+	type step struct {
+		after     time.Duration
+		total     uint16
+		rollovers uint8
+		samples   uint32
+		rating    float64
+		want      float64
+		absent    bool
+	}
+
+	for name, steps := range map[string][]step{
+		"two readings":             {{0, 14218, 167, 5564204, 1340, 0, false}, {5 * time.Second, 21840, 167, 5564290, 1340, 7622.0 / 86 * 5, false}},
+		"keeps adding":             {{0, 1000, 5, 1000, 1340, 0, false}, {10 * time.Second, 4000, 5, 1100, 1340, 300, false}, {10 * time.Second, 7000, 5, 1200, 1340, 600, false}},
+		"total starts over":        {{0, 30000, 10, 1000, 1340, 0, false}, {10 * time.Second, 233, 11, 1100, 1340, 300, false}},
+		"rollovers start over":     {{0, 30000, 255, 1000, 1340, 0, false}, {10 * time.Second, 233, 0, 1100, 1340, 300, false}},
+		"samples start over":       {{0, 1000, 5, 16777200, 1340, 0, false}, {10 * time.Second, 4000, 5, 84, 1340, 300, false}},
+		"no new samples":           {{0, 1000, 5, 1000, 1340, 0, false}, {10 * time.Second, 1000, 5, 1000, 1340, 0, false}, {10 * time.Second, 4000, 5, 1100, 1340, 600, false}},
+		"older reading":            {{0, 4000, 5, 1100, 1340, 0, false}, {10 * time.Second, 1000, 5, 1000, 1340, 0, false}, {10 * time.Second, 7000, 5, 1200, 1340, 600, false}},
+		"long gap starts afresh":   {{0, 1000, 5, 1000, 1340, 0, false}, {11 * time.Minute, 4000, 5, 1100, 1340, 0, false}, {10 * time.Second, 7000, 5, 1200, 1340, 300, false}},
+		"too many samples to tell": {{0, 1000, 5, 1000, 1340, 0, false}, {time.Minute, 4000, 5, 8000, 1340, 0, false}, {10 * time.Second, 7000, 5, 8100, 1340, 300, false}},
+		"rating missed once":       {{0, 1000, 5, 1000, 1340, 0, false}, {10 * time.Second, 4000, 5, 1100, 0, 300, false}},
+		"no rating yet":            {{0, 1000, 5, 1000, 0, 0, true}, {10 * time.Second, 4000, 5, 1100, -0.5, 0, true}, {10 * time.Second, 7000, 5, 1200, 1340, 0, false}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Unix(1700000000, 0)
+			oldNow := pmbusNow
+			t.Cleanup(func() { pmbusNow = oldNow })
+			pmbusNow = func() time.Time { return now }
+
+			meters := pmbusEnergyMeters{meters: map[pmbusEnergyKey]*pmbusEnergyMeter{}}
+			for i, s := range steps {
+				now = now.Add(s.after)
+
+				reading, ok := pmbusEnergyReadingFrom([]byte{6, byte(s.total), byte(s.total >> 8), s.rollovers, byte(s.samples), byte(s.samples >> 8), byte(s.samples >> 16)})
+				if !ok {
+					t.Fatalf("step %d: reading not understood", i)
+				}
+
+				got, ok := meters.add(pmbusEnergyKey{host: "test", bus: 0x03, address: 0x78, command: pmbusReadEin}, reading, s.rating)
+				if ok == s.absent || math.Abs(got-s.want) > 1e-9 {
+					t.Errorf("step %d: got %v joules (reported %v), want %v (reported %v)", i, got, ok, s.want, !s.absent)
+				}
+			}
+		})
+	}
+
+	// Not a count of six bytes, and a total that isn't plain watts.
+	for _, answer := range [][]byte{{0x04, 0x8a, 0x37, 0xa7, 0x2c, 0xe7, 0x54}, {0x06, 0x8a, 0xf2, 0xa7, 0x2c, 0xe7, 0x54}, {0x06, 0x8a}} {
+		if _, ok := pmbusEnergyReadingFrom(answer); ok {
+			t.Errorf("answer % x should not be understood", answer)
+		}
 	}
 }

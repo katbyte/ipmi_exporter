@@ -19,6 +19,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -31,19 +33,23 @@ const (
 
 // What the collector asks each power supply for.
 const (
-	pmbusVoutMode  = 0x20
-	pmbusReadVin   = 0x88
-	pmbusReadIin   = 0x89
-	pmbusReadVout  = 0x8b
-	pmbusReadIout  = 0x8c
-	pmbusReadTemp1 = 0x8d
-	pmbusReadTemp2 = 0x8e
-	pmbusReadFan1  = 0x90
-	pmbusReadPout  = 0x96
-	pmbusReadPin   = 0x97
-	pmbusMfrID     = 0x99
-	pmbusMfrModel  = 0x9a
-	pmbusMfrSerial = 0x9e
+	pmbusVoutMode   = 0x20
+	pmbusReadEin    = 0x86
+	pmbusReadEout   = 0x87
+	pmbusReadVin    = 0x88
+	pmbusReadIin    = 0x89
+	pmbusReadVout   = 0x8b
+	pmbusReadIout   = 0x8c
+	pmbusReadTemp1  = 0x8d
+	pmbusReadTemp2  = 0x8e
+	pmbusReadFan1   = 0x90
+	pmbusReadPout   = 0x96
+	pmbusReadPin    = 0x97
+	pmbusMfrPinMax  = 0xa3
+	pmbusMfrPoutMax = 0xa7
+	pmbusMfrID      = 0x99
+	pmbusMfrModel   = 0x9a
+	pmbusMfrSerial  = 0x9e
 )
 
 // pmbusRead is one question for a power supply and the size of its answer.
@@ -64,6 +70,10 @@ var pmbusReads = []pmbusRead{
 	{pmbusReadFan1, 2},
 	{pmbusReadPout, 2},
 	{pmbusReadPin, 2},
+	{pmbusReadEin, 7},
+	{pmbusReadEout, 7},
+	{pmbusMfrPinMax, 2},
+	{pmbusMfrPoutMax, 2},
 }
 
 // pmbusInfoReads are only asked with power_supply_info on.
@@ -92,6 +102,20 @@ var (
 	psuOutputWattsDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "psu", "output_watts"),
 		"Power a power supply delivers at its output, in watts.",
+		[]string{"psu"},
+		nil,
+	)
+
+	psuInputJoulesDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "psu", "input_joules_total"),
+		"Energy a power supply has drawn at its input since the exporter first read it, in joules.",
+		[]string{"psu"},
+		nil,
+	)
+
+	psuOutputJoulesDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "psu", "output_joules_total"),
+		"Energy a power supply has delivered at its output since the exporter first read it, in joules.",
 		[]string{"psu"},
 		nil,
 	)
@@ -209,7 +233,7 @@ func (c PMBusCollector) Collect(result freeipmi.Result, ch chan<- prometheus.Met
 			}
 			answers[r.command] = data
 		}
-		if collectPowerSupply(ch, pmbusName(i, ps), answers) {
+		if collectPowerSupply(ch, target.host, pmbusName(i, ps), ps, answers) {
 			answered = true
 		}
 	}
@@ -219,6 +243,116 @@ func (c PMBusCollector) Collect(result freeipmi.Result, ch chan<- prometheus.Met
 	}
 
 	return 1, nil
+}
+
+// A power supply keeps a running total of the watts it has sampled, and of how many samples that is. The total starts over past 32767 and
+// counts each time it does in one byte; the samples are counted in three.
+const (
+	pmbusEnergyWrap = 256 * 32767
+	pmbusSampleWrap = 1 << 24
+)
+
+// pmbusEnergyMaxGap is the longest two readings may be apart and still be compared, whatever the supply says in between.
+const pmbusEnergyMaxGap = 10 * time.Minute
+
+// pmbusNow is the clock the energy totals are timed with. A variable so tests can set it.
+var pmbusNow = time.Now
+
+// pmbusEnergy is the one place energy totals are kept between scrapes, for every target.
+var pmbusEnergy = pmbusEnergyMeters{meters: map[pmbusEnergyKey]*pmbusEnergyMeter{}}
+
+// pmbusEnergyKey names one energy total: a supply's input or its output.
+type pmbusEnergyKey struct {
+	host    string
+	bus     uint8
+	address uint8
+	command uint8
+}
+
+// pmbusEnergyReading is a power supply's running totals at one moment.
+type pmbusEnergyReading struct {
+	watts   uint32
+	samples uint32
+}
+
+// pmbusEnergyMeter is the last reading of one total, the most watts its supply is rated for, and the joules counted so far.
+type pmbusEnergyMeter struct {
+	last   pmbusEnergyReading
+	at     time.Time
+	rating float64
+	joules float64
+}
+
+type pmbusEnergyMeters struct {
+	sync.Mutex
+	meters map[pmbusEnergyKey]*pmbusEnergyMeter
+}
+
+// add takes a new reading of a total and returns its joules so far. The supply's totals wrap too often to hand on as they are, so the
+// average watts between two readings, times the seconds between them, is added up here instead. rating is the most watts the supply is
+// rated for, or zero when it didn't say this time; until it has said, there is nothing to report.
+func (m *pmbusEnergyMeters) add(key pmbusEnergyKey, reading pmbusEnergyReading, rating float64) (float64, bool) {
+	m.Lock()
+	defer m.Unlock()
+
+	now := pmbusNow()
+	meter, ok := m.meters[key]
+	if !ok {
+		meter = &pmbusEnergyMeter{}
+		m.meters[key] = meter
+	}
+
+	if rating > 0 {
+		meter.rating = rating
+	}
+	if meter.rating <= 0 {
+		return 0, false
+	}
+
+	// No new samples, or a reading older than the last one: two scrapes can finish out of order.
+	elapsed := now.Sub(meter.at)
+	samples := (reading.samples - meter.last.samples) % pmbusSampleWrap
+	if ok && elapsed <= pmbusEnergyMaxGap && (samples == 0 || samples >= pmbusSampleWrap/2 || elapsed <= 0) {
+		return meter.joules, true
+	}
+
+	// Only count when the total cannot have wrapped unseen, which is as many samples as it takes at full power. Otherwise start from here.
+	if ok && elapsed <= pmbusEnergyMaxGap && float64(samples)*meter.rating < pmbusEnergyWrap {
+		watts := (reading.watts + pmbusEnergyWrap - meter.last.watts) % pmbusEnergyWrap
+		meter.joules += float64(watts) / float64(samples) * elapsed.Seconds()
+	}
+	meter.last, meter.at = reading, now
+
+	return meter.joules, true
+}
+
+// pmbusEnergyReadingFrom reads a supply's answer to an energy question. Supplies that count in some other way than plain watts are left
+// out: their total has its top bit set.
+func pmbusEnergyReadingFrom(b []byte) (pmbusEnergyReading, bool) {
+	if len(b) != 7 || b[0] != 6 || b[2]&0x80 != 0 {
+		return pmbusEnergyReading{}, false
+	}
+
+	total := uint32(b[1]) | uint32(b[2])<<8
+	return pmbusEnergyReading{watts: uint32(b[3])*32767 + total, samples: uint32(b[4]) | uint32(b[5])<<8 | uint32(b[6])<<16}, true
+}
+
+// pmbusValue is a reading from its two-byte word: a signed power of two in the top 5 bits, a signed value in the rest.
+func pmbusValue(b []byte) (float64, bool) {
+	if len(b) != 2 {
+		return 0, false
+	}
+
+	word := uint16(b[0]) | uint16(b[1])<<8
+	exponent := int(word >> 11)
+	if exponent > 15 {
+		exponent -= 32
+	}
+	mantissa := int(word & 0x7ff)
+	if mantissa > 1023 {
+		mantissa -= 2048
+	}
+	return math.Ldexp(float64(mantissa), exponent), true
 }
 
 // pmbusName is a power supply's label: its name, or its place in the list.
@@ -231,7 +365,7 @@ func pmbusName(i int, ps PowerSupplyConfig) string {
 
 // collectPowerSupply reports what one power supply answered, and says whether
 // it answered anything.
-func collectPowerSupply(ch chan<- prometheus.Metric, name string, answers map[uint8][]byte) bool {
+func collectPowerSupply(ch chan<- prometheus.Metric, host, name string, ps PowerSupplyConfig, answers map[uint8][]byte) bool {
 	reported := false
 	gauge := func(desc *prometheus.Desc, value float64, labels ...string) {
 		ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, value, append([]string{name}, labels...)...)
@@ -252,22 +386,9 @@ func collectPowerSupply(ch chan<- prometheus.Metric, name string, answers map[ui
 		{pmbusReadTemp2, psuTemperatureDesc, []string{"2"}},
 		{pmbusReadFan1, psuFanSpeedDesc, nil},
 	} {
-		b := answers[r.command]
-		if len(b) != 2 {
-			continue
+		if value, ok := pmbusValue(answers[r.command]); ok {
+			gauge(r.desc, value, r.labels...)
 		}
-		// A reading is a two-byte word: a signed power of two in the top 5 bits,
-		// a signed value in the rest.
-		word := uint16(b[0]) | uint16(b[1])<<8
-		exponent := int(word >> 11)
-		if exponent > 15 {
-			exponent -= 32
-		}
-		mantissa := int(word & 0x7ff)
-		if mantissa > 1023 {
-			mantissa -= 2048
-		}
-		gauge(r.desc, math.Ldexp(float64(mantissa), exponent), r.labels...)
 	}
 
 	// The output voltage is an unsigned word, scaled by a power of two the
@@ -278,6 +399,27 @@ func collectPowerSupply(ch chan<- prometheus.Metric, name string, answers map[ui
 			exponent -= 32
 		}
 		gauge(psuOutputVoltsDesc, math.Ldexp(float64(uint16(vout[0])|uint16(vout[1])<<8), exponent))
+	}
+
+	for _, r := range []struct {
+		command uint8
+		rating  uint8
+		desc    *prometheus.Desc
+	}{
+		{pmbusReadEin, pmbusMfrPinMax, psuInputJoulesDesc},
+		{pmbusReadEout, pmbusMfrPoutMax, psuOutputJoulesDesc},
+	} {
+		reading, ok := pmbusEnergyReadingFrom(answers[r.command])
+		if !ok {
+			continue
+		}
+
+		// A supply that leaves its rating out answers with all ones, which reads as below zero.
+		rating, _ := pmbusValue(answers[r.rating])
+		if joules, ok := pmbusEnergy.add(pmbusEnergyKey{host, ps.Bus, ps.Address, r.command}, reading, rating); ok {
+			ch <- prometheus.MustNewConstMetric(r.desc, prometheus.CounterValue, joules, name)
+			reported = true
+		}
 	}
 
 	// Only with all three, so the labels don't change from scrape to scrape.

@@ -142,12 +142,15 @@ list. A supply that doesn't answer is left out.
 Some BMCs then drop the read that follows, so it is off by default.
 
  - `ipmi_psu_input_watts` and `ipmi_psu_output_watts`
+ - `ipmi_psu_input_joules_total` and `ipmi_psu_output_joules_total`, the energy through the supply since the exporter first read it
  - `ipmi_psu_input_volts` and `ipmi_psu_input_amperes`
  - `ipmi_psu_output_volts` and `ipmi_psu_output_amperes`
  - `ipmi_psu_temperature_celsius`, with a `sensor` label
  - `ipmi_psu_fan_speed_rpm`
  - `ipmi_psu_info`, with `manufacturer`, `model` and `serial` labels, only with
    `power_supply_info` on
+
+The watts are a snapshot taken at each scrape. The joules come from the supply's own running total, so `rate()` of them is the true average watts and `increase()` the energy used. They are added up between scrapes, so they start at zero when the exporter starts, and a gap too long to be sure of is left out: for a 1000 watt supply that is about a minute at the output and six at the input. A supply that doesn't give its rated power has no joules.
 
 ## System event log (SEL) info
 

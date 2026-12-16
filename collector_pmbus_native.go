@@ -64,7 +64,7 @@ func (c PMBusNativeCollector) Collect(_ freeipmi.Result, ch chan<- prometheus.Me
 			}
 			answers[r.command] = res.Response
 		}
-		if collectPowerSupply(ch, pmbusName(i, ps), answers) {
+		if collectPowerSupply(ch, target.host, pmbusName(i, ps), ps, answers) {
 			answered = true
 		}
 	}
