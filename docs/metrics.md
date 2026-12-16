@@ -118,6 +118,13 @@ power consumption of the machine in Watts. If in doubt, this metric should be
 used over any of the sensor data (see below), even if their name might suggest
 that they measure the same thing. This metric has no labels.
 
+The BMC also keeps the lowest, highest and average over a period of its own choosing:
+
+ - `ipmi_dcmi_power_minimum_watts`, `ipmi_dcmi_power_maximum_watts` and `ipmi_dcmi_power_average_watts`
+ - `ipmi_dcmi_power_sampling_period_seconds`, how long that period is
+ - `ipmi_dcmi_power_timestamp_seconds`, when the BMC took the reading, by its own clock
+ - `ipmi_dcmi_power_measurement_state`, `1` while the BMC is measuring power. The others are left out when it is not.
+
 ## Power supplies
 
 These metrics are only provided if the `pmbus` collector is enabled (it isn't by

@@ -42,6 +42,11 @@ var waitDelay = 5 * time.Second
 var (
 	ipmiDCMIPowerMeasurementRegex       = regexp.MustCompile(`^Power Measurement\s*:\s*(?P<value>Active|Not\sAvailable).*`)
 	ipmiDCMICurrentPowerRegex           = regexp.MustCompile(`^Current Power\s*:\s*(?P<value>[0-9.]*)\s*Watts.*`)
+	ipmiDCMIMinimumPowerRegex           = regexp.MustCompile(`^Minimum Power over sampling duration\s*:\s*(?P<value>[0-9.]+)\s*watts.*`)
+	ipmiDCMIMaximumPowerRegex           = regexp.MustCompile(`^Maximum Power over sampling duration\s*:\s*(?P<value>[0-9.]+)\s*watts.*`)
+	ipmiDCMIAveragePowerRegex           = regexp.MustCompile(`^Average Power over sampling duration\s*:\s*(?P<value>[0-9.]+)\s*watts.*`)
+	ipmiDCMITimeStampRegex              = regexp.MustCompile(`^Time Stamp\s*:\s*(?P<value>[0-9]{2}/[0-9]{2}/[0-9]{4} - [0-9]{2}:[0-9]{2}:[0-9]{2})`)
+	ipmiDCMIReportingPeriodRegex        = regexp.MustCompile(`^Statistics reporting time period\s*:\s*(?P<value>[0-9]+)\s*milliseconds.*`)
 	ipmiChassisPowerRegex               = regexp.MustCompile(`^System Power\s*:\s(?P<value>.*)`)
 	ipmiChassisDriveFaultRegex          = regexp.MustCompile(`^Drive Fault\s*:\s(?P<value>.*)`)
 	ipmiChassisCoolingFaultRegex        = regexp.MustCompile(`^Cooling/fan fault\s*:\s(?P<value>.*)`)
@@ -262,6 +267,58 @@ func GetCurrentPowerConsumption(ipmiOutput Result) (float64, error) {
 		return strconv.ParseFloat(value, 64)
 	}
 	return -1, nil
+}
+
+// PowerStatistics is the power the BMC has seen the machine draw over its sampling period.
+type PowerStatistics struct {
+	Minimum float64 // watts
+	Maximum float64 // watts
+	Average float64 // watts
+	Time    float64 // when the BMC took the reading, by its own clock, in seconds since 1970
+	Period  float64 // length of the sampling period in seconds
+}
+
+// GetPowerStatistics returns the lowest, highest and average power from the same output GetCurrentPowerConsumption reads. Only call it when
+// power measurement is active.
+func GetPowerStatistics(ipmiOutput Result) (PowerStatistics, error) {
+	var stats PowerStatistics
+	if ipmiOutput.err != nil {
+		return stats, fmt.Errorf("%s: %s", ipmiOutput.err, ipmiOutput.output)
+	}
+
+	for _, field := range []struct {
+		regex *regexp.Regexp
+		value *float64
+		scale float64
+	}{
+		{ipmiDCMIMinimumPowerRegex, &stats.Minimum, 1},
+		{ipmiDCMIMaximumPowerRegex, &stats.Maximum, 1},
+		{ipmiDCMIAveragePowerRegex, &stats.Average, 1},
+		{ipmiDCMIReportingPeriodRegex, &stats.Period, 0.001},
+	} {
+		value, err := getValue(ipmiOutput.output, field.regex)
+		if err != nil {
+			return stats, err
+		}
+		number, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			return stats, err
+		}
+		*field.value = number * field.scale
+	}
+
+	value, err := getValue(ipmiOutput.output, ipmiDCMITimeStampRegex)
+	if err != nil {
+		return stats, err
+	}
+	// The tool prints the BMC's clock as it is, without moving it to a time zone.
+	stamp, err := time.Parse("01/02/2006 - 15:04:05", value)
+	if err != nil {
+		return stats, err
+	}
+	stats.Time = float64(stamp.Unix())
+
+	return stats, nil
 }
 
 func GetChassisPowerState(ipmiOutput Result) (float64, error) {
