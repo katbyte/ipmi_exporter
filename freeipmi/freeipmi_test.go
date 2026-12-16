@@ -158,3 +158,26 @@ func TestGetRawResponses(t *testing.T) {
 		t.Error("expected an error for output that isn't a reply")
 	}
 }
+
+// TestGetPowerStatistics: the lowest, highest and average watts are read, with the period in seconds.
+func TestGetPowerStatistics(t *testing.T) {
+	out := Result{output: []byte("Current Power                        : 164 Watts\n" +
+		"Minimum Power over sampling duration : 92 watts\n" +
+		"Maximum Power over sampling duration : 311 watts\n" +
+		"Average Power over sampling duration : 170 watts\n" +
+		"Time Stamp                           : 11/14/2023 - 22:13:20\n" +
+		"Statistics reporting time period     : 985000 milliseconds\n" +
+		"Power Measurement                    : Active\n")}
+
+	got, err := GetPowerStatistics(out)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := (PowerStatistics{Minimum: 92, Maximum: 311, Average: 170, Time: 1700000000, Period: 985}); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+
+	if _, err := GetPowerStatistics(Result{output: []byte("Current Power                        : 164 Watts\nPower Measurement                    : Active\n")}); err == nil {
+		t.Error("expected an error for output without the statistics")
+	}
+}

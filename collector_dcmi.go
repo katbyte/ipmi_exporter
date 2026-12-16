@@ -30,6 +30,50 @@ var powerConsumptionDesc = prometheus.NewDesc(
 	nil,
 )
 
+var (
+	powerMeasurementStateDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "dcmi", "power_measurement_state"),
+		"Whether the BMC is measuring power consumption (1=active, 0=not available).",
+		[]string{},
+		nil,
+	)
+
+	powerMinimumDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "dcmi", "power_minimum_watts"),
+		"Lowest power consumption over the sampling period in Watts.",
+		[]string{},
+		nil,
+	)
+
+	powerMaximumDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "dcmi", "power_maximum_watts"),
+		"Highest power consumption over the sampling period in Watts.",
+		[]string{},
+		nil,
+	)
+
+	powerAverageDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "dcmi", "power_average_watts"),
+		"Average power consumption over the sampling period in Watts.",
+		[]string{},
+		nil,
+	)
+
+	powerSamplingPeriodDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "dcmi", "power_sampling_period_seconds"),
+		"Length of the sampling period the lowest, highest and average power consumption cover, in seconds.",
+		[]string{},
+		nil,
+	)
+
+	powerTimestampDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "dcmi", "power_timestamp_seconds"),
+		"When the BMC took the power reading, by its own clock, in seconds since 1970.",
+		[]string{},
+		nil,
+	)
+)
+
 type DCMICollector struct{}
 
 func (c DCMICollector) Name() CollectorName {
@@ -57,6 +101,32 @@ func (c DCMICollector) Collect(result freeipmi.Result, ch chan<- prometheus.Metr
 			prometheus.GaugeValue,
 			currentPowerConsumption,
 		)
+
+		if stats, err := freeipmi.GetPowerStatistics(result); err != nil {
+			logger.Debug("No DCMI power statistics", "target", targetName(target.host), "error", err)
+		} else {
+			collectPowerStatistics(ch, stats)
+		}
 	}
+	collectPowerMeasurementState(ch, currentPowerConsumption > -1)
+
 	return 1, nil
+}
+
+// collectPowerMeasurementState reports whether the BMC is measuring power.
+func collectPowerMeasurementState(ch chan<- prometheus.Metric, active bool) {
+	state := 0.0
+	if active {
+		state = 1
+	}
+	ch <- prometheus.MustNewConstMetric(powerMeasurementStateDesc, prometheus.GaugeValue, state)
+}
+
+// collectPowerStatistics reports the power the BMC has seen the machine draw over its sampling period.
+func collectPowerStatistics(ch chan<- prometheus.Metric, stats freeipmi.PowerStatistics) {
+	ch <- prometheus.MustNewConstMetric(powerMinimumDesc, prometheus.GaugeValue, stats.Minimum)
+	ch <- prometheus.MustNewConstMetric(powerMaximumDesc, prometheus.GaugeValue, stats.Maximum)
+	ch <- prometheus.MustNewConstMetric(powerAverageDesc, prometheus.GaugeValue, stats.Average)
+	ch <- prometheus.MustNewConstMetric(powerSamplingPeriodDesc, prometheus.GaugeValue, stats.Period)
+	ch <- prometheus.MustNewConstMetric(powerTimestampDesc, prometheus.GaugeValue, stats.Time)
 }

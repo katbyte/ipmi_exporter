@@ -62,6 +62,9 @@ func (c DCMINativeCollector) Collect(_ freeipmi.Result, ch chan<- prometheus.Met
 			prometheus.GaugeValue,
 			float64(res.CurrentPower),
 		)
+		collectPowerStatistics(ch, freeipmi.PowerStatistics{Minimum: float64(res.MinimumPower), Maximum: float64(res.MaximumPower), Average: float64(res.AveragePower), Time: float64(res.Timestamp), Period: float64(res.ReportingPeriod) / 1000})
 	}
+	collectPowerMeasurementState(ch, res.PowerMeasurementActive)
+
 	return 1, nil
 }
