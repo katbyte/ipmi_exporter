@@ -33,23 +33,31 @@ const (
 
 // What the collector asks each power supply for.
 const (
-	pmbusVoutMode   = 0x20
-	pmbusReadEin    = 0x86
-	pmbusReadEout   = 0x87
-	pmbusReadVin    = 0x88
-	pmbusReadIin    = 0x89
-	pmbusReadVout   = 0x8b
-	pmbusReadIout   = 0x8c
-	pmbusReadTemp1  = 0x8d
-	pmbusReadTemp2  = 0x8e
-	pmbusReadFan1   = 0x90
-	pmbusReadPout   = 0x96
-	pmbusReadPin    = 0x97
-	pmbusMfrPinMax  = 0xa3
-	pmbusMfrPoutMax = 0xa7
-	pmbusMfrID      = 0x99
-	pmbusMfrModel   = 0x9a
-	pmbusMfrSerial  = 0x9e
+	pmbusVoutMode     = 0x20
+	pmbusStatusWord   = 0x79
+	pmbusStatusVout   = 0x7a
+	pmbusStatusIout   = 0x7b
+	pmbusStatusInput  = 0x7c
+	pmbusStatusTemp   = 0x7d
+	pmbusStatusCml    = 0x7e
+	pmbusStatusFans12 = 0x81
+	pmbusReadEin      = 0x86
+	pmbusReadEout     = 0x87
+	pmbusReadVin      = 0x88
+	pmbusReadIin      = 0x89
+	pmbusReadVout     = 0x8b
+	pmbusReadIout     = 0x8c
+	pmbusReadTemp1    = 0x8d
+	pmbusReadTemp2    = 0x8e
+	pmbusReadTemp3    = 0x8f
+	pmbusReadFan1     = 0x90
+	pmbusReadPout     = 0x96
+	pmbusReadPin      = 0x97
+	pmbusMfrPinMax    = 0xa3
+	pmbusMfrPoutMax   = 0xa7
+	pmbusMfrID        = 0x99
+	pmbusMfrModel     = 0x9a
+	pmbusMfrSerial    = 0x9e
 )
 
 // pmbusRead is one question for a power supply and the size of its answer.
@@ -67,6 +75,7 @@ var pmbusReads = []pmbusRead{
 	{pmbusReadIout, 2},
 	{pmbusReadTemp1, 2},
 	{pmbusReadTemp2, 2},
+	{pmbusReadTemp3, 2},
 	{pmbusReadFan1, 2},
 	{pmbusReadPout, 2},
 	{pmbusReadPin, 2},
@@ -74,6 +83,13 @@ var pmbusReads = []pmbusRead{
 	{pmbusReadEout, 7},
 	{pmbusMfrPinMax, 2},
 	{pmbusMfrPoutMax, 2},
+	{pmbusStatusWord, 2},
+	{pmbusStatusVout, 1},
+	{pmbusStatusIout, 1},
+	{pmbusStatusInput, 1},
+	{pmbusStatusTemp, 1},
+	{pmbusStatusCml, 1},
+	{pmbusStatusFans12, 1},
 }
 
 // pmbusInfoReads are only asked with power_supply_info on.
@@ -162,6 +178,13 @@ var (
 		nil,
 	)
 
+	psuFaultDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "psu", "fault"),
+		"Whether a power supply is raising a fault, a warning or another status flag (1=raised, 0=clear).",
+		[]string{"psu", "group", "fault"},
+		nil,
+	)
+
 	psuInfoDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "psu", "info"),
 		"Constant metric with value '1' naming a power supply's maker, model and serial number.",
@@ -169,6 +192,24 @@ var (
 		nil,
 	)
 )
+
+// pmbusFaultGroup is one of a power supply's status answers and what each of its bits means, from the top bit down. A bit with no name is not
+// reported.
+type pmbusFaultGroup struct {
+	command uint8
+	group   string
+	faults  []string
+}
+
+var pmbusFaultGroups = []pmbusFaultGroup{
+	{pmbusStatusWord, "summary", []string{"output_volts", "output_amps", "input", "maker_specific", "power_not_good", "fans", "other", "unknown", "busy", "off", "output_overvoltage", "output_overcurrent", "input_undervoltage", "temperature", "comms", "none_of_the_above"}},
+	{pmbusStatusVout, "output_volts", []string{"overvoltage_fault", "overvoltage_warning", "undervoltage_warning", "undervoltage_fault", "max_warning", "slow_to_start_fault", "slow_to_stop_warning", "tracking_error"}},
+	{pmbusStatusIout, "output_amps", []string{"overcurrent_fault", "overcurrent_low_voltage_fault", "overcurrent_warning", "undercurrent_fault", "current_share_fault", "power_limiting", "overpower_fault", "overpower_warning"}},
+	{pmbusStatusInput, "input", []string{"overvoltage_fault", "overvoltage_warning", "undervoltage_warning", "undervoltage_fault", "off_for_low_voltage", "overcurrent_fault", "overcurrent_warning", "overpower_warning"}},
+	{pmbusStatusTemp, "temperature", []string{"too_hot_fault", "too_hot_warning", "too_cold_warning", "too_cold_fault", "", "", "", ""}},
+	{pmbusStatusCml, "comms", []string{"unsupported_command", "unsupported_data", "checksum_failed", "memory_fault", "processor_fault", "", "other_comms_fault", "other_memory_or_logic_fault"}},
+	{pmbusStatusFans12, "fans", []string{"fan1_fault", "fan2_fault", "fan1_warning", "fan2_warning", "fan1_speed_overridden", "fan2_speed_overridden", "airflow_fault", "airflow_warning"}},
+}
 
 type PMBusCollector struct{}
 
@@ -363,6 +404,11 @@ func pmbusName(i int, ps PowerSupplyConfig) string {
 	return strconv.Itoa(i + 1)
 }
 
+// pmbusOffered says whether a supply gave a real two-byte answer. One that doesn't offer a reading answers with all ones.
+func pmbusOffered(b []byte) bool {
+	return len(b) == 2 && (b[0] != 0xff || b[1] != 0xff)
+}
+
 // collectPowerSupply reports what one power supply answered, and says whether
 // it answered anything.
 func collectPowerSupply(ch chan<- prometheus.Metric, host, name string, ps PowerSupplyConfig, answers map[uint8][]byte) bool {
@@ -389,6 +435,11 @@ func collectPowerSupply(ch chan<- prometheus.Metric, host, name string, ps Power
 		if value, ok := pmbusValue(answers[r.command]); ok {
 			gauge(r.desc, value, r.labels...)
 		}
+	}
+
+	// Not every supply has a third temperature.
+	if value, ok := pmbusValue(answers[pmbusReadTemp3]); ok && pmbusOffered(answers[pmbusReadTemp3]) {
+		gauge(psuTemperatureDesc, value, "3")
 	}
 
 	// The output voltage is an unsigned word, scaled by a power of two the
@@ -419,6 +470,25 @@ func collectPowerSupply(ch chan<- prometheus.Metric, host, name string, ps Power
 		if joules, ok := pmbusEnergy.add(pmbusEnergyKey{host, ps.Bus, ps.Address, r.command}, reading, rating); ok {
 			ch <- prometheus.MustNewConstMetric(r.desc, prometheus.CounterValue, joules, name)
 			reported = true
+		}
+	}
+
+	// A status answer of all ones is a supply that doesn't keep that status.
+	for _, g := range pmbusFaultGroups {
+		b := answers[g.command]
+		if len(b)*8 != len(g.faults) || !slices.ContainsFunc(b, func(v byte) bool { return v != 0xff }) {
+			continue
+		}
+
+		// The first byte holds the low bits.
+		var status uint16
+		for i, v := range b {
+			status |= uint16(v) << (8 * i)
+		}
+		for i, fault := range g.faults {
+			if fault != "" {
+				gauge(psuFaultDesc, float64(status>>(len(g.faults)-1-i)&1), g.group, fault)
+			}
 		}
 	}
 

@@ -34,7 +34,9 @@ import (
 	"github.com/bougou/go-ipmi/pkg/server"
 	"github.com/bougou/go-ipmi/pkg/transport/udp"
 	ipmitypes "github.com/bougou/go-ipmi/pkg/types"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 	"go.yaml.in/yaml/v2"
 )
 
@@ -52,11 +54,21 @@ var pmbusTestAnswers = map[uint8][]byte{
 	pmbusReadPin:    {0x64, 0xf2},
 	pmbusReadEin:    {0x06, 0x8a, 0x37, 0xa7, 0x2c, 0xe7, 0x54},
 	pmbusReadEout:   {0x06, 0x10, 0x2f, 0x8e, 0x2c, 0xe7, 0x54},
+	pmbusReadTemp3:  {0x30, 0x00},
 	pmbusMfrPinMax:  {0x4f, 0x11},
 	pmbusMfrPoutMax: {0xe8, 0x03},
 	pmbusMfrID:      pmbusTestText("\x0aSUPERMICRO\xd9"),
 	pmbusMfrModel:   pmbusTestText("\x0cPWS-1K23A-1R0"),
 	pmbusMfrSerial:  pmbusTestText("\x0fP1K2AXX00XX0000\x9c"),
+
+	// It has been asked something it doesn't support, and says so. Nothing else is wrong with it.
+	pmbusStatusWord:   {0x02, 0x00},
+	pmbusStatusVout:   {0x00},
+	pmbusStatusIout:   {0x00},
+	pmbusStatusInput:  {0x00},
+	pmbusStatusTemp:   {0x00},
+	pmbusStatusCml:    {0x80},
+	pmbusStatusFans12: {0x00},
 }
 
 // pmbusTestText pads an answer to the 32 bytes asked for, as the BMC does.
@@ -103,6 +115,7 @@ ipmi_psu_output_watts{psu="1"} 130
 # TYPE ipmi_psu_temperature_celsius gauge
 ipmi_psu_temperature_celsius{psu="1",sensor="1"} 42
 ipmi_psu_temperature_celsius{psu="1",sensor="2"} 48
+ipmi_psu_temperature_celsius{psu="1",sensor="3"} 48
 # HELP ipmi_up '1' if a scrape of the IPMI device was successful, '0' otherwise.
 # TYPE ipmi_up gauge
 ipmi_up{collector="pmbus"} 1
@@ -112,6 +125,9 @@ var pmbusMetricNames = []string{
 	"ipmi_psu_fan_speed_rpm", "ipmi_psu_info", "ipmi_psu_input_amperes", "ipmi_psu_input_joules_total", "ipmi_psu_input_volts", "ipmi_psu_input_watts",
 	"ipmi_psu_output_amperes", "ipmi_psu_output_joules_total", "ipmi_psu_output_volts", "ipmi_psu_output_watts", "ipmi_psu_temperature_celsius", "ipmi_up",
 }
+
+// pmbusTestFaults is how many status flags the one supply that answers reports.
+const pmbusTestFaults = 59
 
 // pmbusTestCollector is the exporter's collector for a module running pmbus.
 func pmbusTestCollector(t *testing.T, target string, config IPMIConfig, native bool) metaCollector {
@@ -158,6 +174,9 @@ done
 	if err := testutil.CollectAndCompare(c, strings.NewReader(pmbusExpected), pmbusMetricNames...); err != nil {
 		t.Error(err)
 	}
+	if got := testutil.CollectAndCount(c, "ipmi_psu_fault"); got != pmbusTestFaults {
+		t.Errorf("got %d status flags, want %d", got, pmbusTestFaults)
+	}
 }
 
 func TestPMBusNativeCollector(t *testing.T) {
@@ -197,6 +216,42 @@ func TestPMBusNativeCollector(t *testing.T) {
 	c := pmbusTestCollector(t, conn.LocalAddr().String(), IPMIConfig{User: "admin", Password: "secret"}, true)
 	if err := testutil.CollectAndCompare(c, strings.NewReader(pmbusExpected), pmbusMetricNames...); err != nil {
 		t.Error(err)
+	}
+	if got := testutil.CollectAndCount(c, "ipmi_psu_fault"); got != pmbusTestFaults {
+		t.Errorf("got %d status flags, want %d", got, pmbusTestFaults)
+	}
+}
+
+// TestPMBusFaults: each status bit is reported under its own name, and a status the supply doesn't keep is left out.
+func TestPMBusFaults(t *testing.T) {
+	answers := map[uint8][]byte{pmbusStatusWord: {0x42, 0x28}, pmbusStatusInput: {0x18}, pmbusStatusTemp: {0xff}}
+	ch := make(chan prometheus.Metric, 100)
+	collectPowerSupply(ch, "shelf", "1", PowerSupplyConfig{}, answers)
+	close(ch)
+
+	var raised []string
+	count := 0
+	for m := range ch {
+		var d dto.Metric
+		if err := m.Write(&d); err != nil {
+			t.Fatal(err)
+		}
+
+		labels := map[string]string{}
+		for _, l := range d.GetLabel() {
+			labels[l.GetName()] = l.GetValue()
+		}
+		count++
+		if d.GetGauge().GetValue() == 1 {
+			raised = append(raised, labels["group"]+"/"+labels["fault"])
+		}
+	}
+
+	if want := []string{"summary/input", "summary/power_not_good", "summary/off", "summary/comms", "input/undervoltage_fault", "input/off_for_low_voltage"}; !slices.Equal(raised, want) {
+		t.Errorf("raised %v, want %v", raised, want)
+	}
+	if count != 24 {
+		t.Errorf("got %d status flags, want 24", count)
 	}
 }
 
