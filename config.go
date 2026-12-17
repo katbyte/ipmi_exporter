@@ -78,6 +78,14 @@ func (c ConfiguredCollector) Input(target ipmiTarget) []byte {
 	return nil
 }
 
+// Resting passes on whether a collector can skip running its tool this scrape.
+func (c ConfiguredCollector) Resting(target ipmiTarget) bool {
+	if rc, ok := c.collector.(restingCollector); ok {
+		return rc.Resting(target)
+	}
+	return false
+}
+
 func (c CollectorName) GetInstance() (collector, error) {
 	// This is where a new collector would have to be "registered"
 	switch c {
@@ -91,6 +99,11 @@ func (c CollectorName) GetInstance() (collector, error) {
 			return BMCDetailsNativeCollector{}, nil
 		}
 		return BMCDetailsCollector{}, nil
+	case SensorThresholdsCollectorName:
+		if *nativeIPMI {
+			return SensorThresholdsNativeCollector{}, nil
+		}
+		return SensorThresholdsCollector{}, nil
 	case IPMICollectorName:
 		if *nativeIPMI {
 			return IPMINativeCollector{}, nil

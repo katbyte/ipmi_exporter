@@ -15,7 +15,9 @@ package freeipmi
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -179,5 +181,31 @@ func TestGetPowerStatistics(t *testing.T) {
 
 	if _, err := GetPowerStatistics(Result{output: []byte("Current Power                        : 164 Watts\nPower Measurement                    : Active\n")}); err == nil {
 		t.Error("expected an error for output without the statistics")
+	}
+}
+
+func TestGetSensorThresholds(t *testing.T) {
+	out := Result{output: []byte("4,CPU Temp,Temperature,Nominal,41.00,C,5.00,5.00,10.00,90.00,95.00,100.00,'OK'\n" +
+		"71,FAN1,Fan,Nominal,1400.00,RPM,N/A,420.00,N/A,N/A,N/A,N/A,'OK'\n" +
+		"138,Chassis Intru,Physical Security,Nominal,N/A,N/A,N/A,N/A,N/A,N/A,N/A,N/A,'OK'\n" +
+		"205,12V,Voltage,Nominal,12.19,V,9.68,9.94,N/A,N/A,13.28,13.54,'OK'\n")}
+
+	got, err := GetSensorThresholds(out, []int64{205})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// A sensor with no thresholds is left out, and so is one that is excluded.
+	nan := math.NaN()
+	want := []SensorThresholds{
+		{ID: 4, Name: "CPU Temp", Type: "Temperature", Unit: "C", Values: [6]float64{5, 5, 10, 90, 95, 100}},
+		{ID: 71, Name: "FAN1", Type: "Fan", Unit: "RPM", Values: [6]float64{nan, 420, nan, nan, nan, nan}},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+
+	if _, err := GetSensorThresholds(Result{output: []byte("4,CPU Temp,Temperature,Nominal,41.00,C,'OK'\n")}, nil); err == nil {
+		t.Error("expected an error for a listing without thresholds")
 	}
 }

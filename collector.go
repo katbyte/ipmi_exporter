@@ -47,6 +47,11 @@ type inputCollector interface {
 	Input(target ipmiTarget) []byte
 }
 
+// restingCollector need not run its tool at every scrape. While it rests it reports what it kept from an earlier run.
+type restingCollector interface {
+	Resting(target ipmiTarget) bool
+}
+
 type metaCollector struct {
 	target string
 	module string
@@ -113,6 +118,10 @@ func (c metaCollector) Collect(ch chan<- prometheus.Metric) {
 
 		fqcmd := collector.Cmd()
 		result := freeipmi.Result{}
+
+		if rc, ok := collector.(restingCollector); ok && rc.Resting(target) {
+			fqcmd = ""
+		}
 
 		// Go-native collectors return empty string as command
 		if fqcmd != "" {
