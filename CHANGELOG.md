@@ -1,3 +1,29 @@
+# katbyte's fork
+
+Releases of [katbyte/ipmi_exporter](https://github.com/katbyte/ipmi_exporter), tagged `v<upstream version>-kt.<n>`. Each is upstream's master of the day plus the changes listed. "Ours" was written here; "upstream pull" is an open upstream pull request copied in before they merged it.
+
+## Unreleased
+
+On the same upstream master as 1.10.1-kt.1.
+
+* [FEATURE] Ours: `pmbus` energy in and out for each supply [#4](https://github.com/katbyte/ipmi_exporter/pull/4)
+* [FEATURE] Ours: `pmbus` fault flags and a third temperature [#6](https://github.com/katbyte/ipmi_exporter/pull/6)
+* [FEATURE] Ours: `pmbus` ratings, limits and serial; turn on with `power_supply_info` [#7](https://github.com/katbyte/ipmi_exporter/pull/7)
+* [FEATURE] Ours: `dcmi` lowest, highest and average watts [#5](https://github.com/katbyte/ipmi_exporter/pull/5)
+* [FEATURE] Ours: `bmc-details` collector: chassis faults, power-on hours, BMC clock, self test and event-log state; `system_info` adds serials and network setup [#8](https://github.com/katbyte/ipmi_exporter/pull/8)
+* [FEATURE] Ours: `bmc-details` shows who is logged in, the restart cause and the identify light [#10](https://github.com/katbyte/ipmi_exporter/pull/10)
+* [FEATURE] Ours: `sensor-thresholds` collector: each sensor's warning and critical limits [#9](https://github.com/katbyte/ipmi_exporter/pull/9)
+
+## [1.10.1-kt.1](https://github.com/katbyte/ipmi_exporter/releases/tag/v1.10.1-kt.1) / 2026-10-21
+
+First release, on upstream's master of 2026-10-19 ([a89cc07](https://github.com/prometheus-community/ipmi_exporter/commit/a89cc07)), 84 commits past their 1.10.1.
+
+* [FEATURE] Ours: `sm-fan` collector: Supermicro fan mode and zone duty [#2](https://github.com/katbyte/ipmi_exporter/pull/2), upstream [382](https://github.com/prometheus-community/ipmi_exporter/pull/382)
+* [FEATURE] Ours: `pmbus` collector: each power supply's watts, volts, amps, temperatures and fan [#3](https://github.com/katbyte/ipmi_exporter/pull/3), upstream [383](https://github.com/prometheus-community/ipmi_exporter/pull/383)
+* [CHANGE] Ours: release builds as a `ghcr.io/katbyte/ipmi_exporter` image, a Homebrew formula and a release page [#1](https://github.com/katbyte/ipmi_exporter/pull/1)
+
+# Upstream
+
 ## next
 
 ## 1.10.1 / 2025-07-11
