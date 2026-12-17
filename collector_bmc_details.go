@@ -49,21 +49,51 @@ const (
 	bmcDetailFRUChunks = 8
 )
 
+// How many open logins are looked at, and the highest numbered user whose name is asked for. User 1 has no name.
+const (
+	bmcDetailSessions = 8
+	bmcDetailUsers    = 10
+)
+
 // bmcDetailReads are asked at every scrape, in this order. The second byte sent with "packets" is zero so the counts are left as they are.
-var bmcDetailReads = []bmcDetailRead{
-	{"chassis", 0x00, 0x01, nil},
-	{"power-on hours", 0x00, 0x0f, nil},
-	{"event log", 0x0a, 0x40, nil},
-	{"clock", 0x0a, 0x48, nil},
-	{"watchdog", 0x06, 0x25, nil},
-	{"sessions", 0x06, 0x3d, []byte{0x00}},
-	{"packets", 0x0c, 0x04, []byte{bmcDetailLANChannel, 0x00}},
-}
+var bmcDetailReads = func() []bmcDetailRead {
+	reads := []bmcDetailRead{
+		{"chassis", 0x00, 0x01, nil},
+		{"power-on hours", 0x00, 0x0f, nil},
+		{"event log", 0x0a, 0x40, nil},
+		{"clock", 0x0a, 0x48, nil},
+		{"watchdog", 0x06, 0x25, nil},
+		{"sessions", 0x06, 0x3d, []byte{0x00}},
+		{"packets", 0x0c, 0x04, []byte{bmcDetailLANChannel, 0x00}},
+	}
+	for i := 1; i <= bmcDetailSessions; i++ {
+		reads = append(reads, bmcDetailRead{bmcDetailSessionName(i), 0x06, 0x3d, []byte{uint8(i)}})
+	}
+	return reads
+}()
 
 // bmcDetailFactReads are things that change rarely. They are asked once and then once an hour.
-var bmcDetailFactReads = []bmcDetailRead{
-	{"self test", 0x06, 0x04, nil},
-	{"clock offset", 0x0a, 0x5c, nil},
+var bmcDetailFactReads = func() []bmcDetailRead {
+	reads := []bmcDetailRead{
+		{"self test", 0x06, 0x04, nil},
+		{"clock offset", 0x0a, 0x5c, nil},
+		{"restart cause", 0x00, 0x07, nil},
+		{"event logging", 0x06, 0x2f, nil},
+	}
+	for i := 2; i <= bmcDetailUsers; i++ {
+		reads = append(reads, bmcDetailRead{bmcDetailUserName(i), 0x06, 0x46, []byte{uint8(i)}})
+	}
+	return reads
+}()
+
+// bmcDetailSessionName is the name of the read of one open login, counted from 1.
+func bmcDetailSessionName(i int) string {
+	return "session " + strconv.Itoa(i)
+}
+
+// bmcDetailUserName is the name of the read of one user's name.
+func bmcDetailUserName(id int) string {
+	return "user " + strconv.Itoa(id)
 }
 
 // bmcDetailInfoReads are what names the machine and how its network port is set up, asked along with the facts but only with system_info on.
@@ -188,6 +218,48 @@ var (
 		nil,
 	)
 
+	chassisIdentifyDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "chassis", "identify_state"),
+		"Whether the chassis identify light is on (1=on, 0=off).",
+		[]string{},
+		nil,
+	)
+
+	chassisRestartCauseDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "chassis", "restart_cause"),
+		"What caused the machine's last restart (1=this, 0=not this).",
+		[]string{"cause"},
+		nil,
+	)
+
+	bmcWatchdogExpiredDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "bmc_watchdog", "expired"),
+		"Whether the watchdog has run out while in this use since the flag was last cleared (1=it has, 0=it has not).",
+		[]string{"name"},
+		nil,
+	)
+
+	bmcSelfTestFaultDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "bmc", "self_test_fault"),
+		"What the BMC's self test found wrong (1=found, 0=not found).",
+		[]string{"fault"},
+		nil,
+	)
+
+	bmcEventLoggingDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "bmc", "event_logging_enabled"),
+		"Whether the BMC is set to write events to the SEL (1=it is, 0=it is not).",
+		[]string{},
+		nil,
+	)
+
+	bmcSessionsDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "bmc", "sessions"),
+		"Logins the BMC has open over IPMI, by who they are. The exporter's own is among them.",
+		[]string{"user", "privilege", "address"},
+		nil,
+	)
+
 	chassisPowerOnHoursDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "chassis", "power_on_hours"),
 		"Hours the chassis has been powered on, as counted by the BMC.",
@@ -301,6 +373,9 @@ var (
 	bmcDetailPowerEvents     = []string{"ac_failed", "power_overload", "power_interlock", "power_fault", "ipmi_command"}
 	bmcDetailRestorePolicies = []string{"always_off", "previous", "always_on", "unknown"}
 	bmcDetailAddressSources  = []string{"unspecified", "static", "dhcp", "bios", "other"}
+	bmcDetailRestartCauses   = []string{"unknown", "chassis_command", "reset_button", "power_button", "watchdog", "oem", "power_restored_always_on", "power_restored_previous", "event_filter_reset", "event_filter_power_cycle", "soft_reset", "clock_wakeup"}
+	bmcDetailSelfTestFaults  = []string{"firmware_corrupted", "boot_block_corrupted", "fru_internal_area_corrupted", "sdr_empty", "ipmb_not_responding", "fru_unreachable", "sdr_unreachable", "sel_unreachable"}
+	bmcDetailPrivileges      = []string{"", "callback", "user", "operator", "administrator", "oem"}
 	bmcDetailPacketKinds     = []string{"ip_received", "ip_header_errors", "ip_address_errors", "ip_fragments_received", "ip_sent", "udp_received", "rmcp_received", "udp_proxy_received", "udp_proxy_dropped"}
 )
 
@@ -402,6 +477,11 @@ func collectBMCDetails(ch chan<- prometheus.Metric, target ipmiTarget, answers m
 		flags(chassisFaultDesc, b[2], bmcDetailChassisFaults)
 		flags(chassisLastPowerEventDesc, b[1], bmcDetailPowerEvents)
 		choice(chassisPowerRestorePolicyDesc, int(b[0]>>5&3), bmcDetailRestorePolicies)
+
+		// Only on a chassis that says it can report its identify light. Either kind of on counts as on.
+		if b[2]&0x40 != 0 {
+			gauge(chassisIdentifyDesc, boolToFloat(b[2]>>4&3 != 0))
+		}
 	}
 
 	// How many minutes one count is worth, then the count.
@@ -441,10 +521,16 @@ func collectBMCDetails(ch chan<- prometheus.Metric, target ipmiTarget, answers m
 		gauge(bmcWatchdogCurrentCountdownDesc, float64(bmcDetailUint(b[6:8]))/10)
 	}
 
+	// One flag for each use, starting at the second bit.
+	if b := answers["watchdog"]; len(b) >= 8 {
+		flags(bmcWatchdogExpiredDesc, b[3]>>1, watchdogTimerUses)
+	}
+
 	if b := answers["sessions"]; len(b) >= 3 {
 		gauge(bmcSessionSlotsDesc, float64(b[1]&0x3f))
 		gauge(bmcSessionsActiveDesc, float64(b[2]&0x3f))
 	}
+	collectSessions(ch, answers, known)
 
 	if b := answers["packets"]; len(b) >= 2*len(bmcDetailPacketKinds) {
 		for i, kind := range bmcDetailPacketKinds {
@@ -452,9 +538,24 @@ func collectBMCDetails(ch chan<- prometheus.Metric, target ipmiTarget, answers m
 		}
 	}
 
-	// 0x55 is a pass, 0x56 a BMC that has no self test.
-	if b := known["self test"]; len(b) >= 1 && b[0] != 0x56 {
+	// 0x55 is a pass, 0x56 a BMC that has no self test, 0x57 a list of what is wrong, and 0x58 a failure too bad to say more.
+	if b := known["self test"]; len(b) >= 2 && b[0] != 0x56 {
 		gauge(bmcSelfTestDesc, boolToFloat(b[0] == 0x55))
+
+		var found uint8
+		if b[0] == 0x57 {
+			found = b[1]
+		}
+		flags(bmcSelfTestFaultDesc, found, bmcDetailSelfTestFaults)
+		gauge(bmcSelfTestFaultDesc, boolToFloat(b[0] == 0x58), "fatal_hardware_error")
+	}
+
+	if b := known["restart cause"]; len(b) >= 1 {
+		choice(chassisRestartCauseDesc, int(b[0]&0x0f), bmcDetailRestartCauses)
+	}
+
+	if b := known["event logging"]; len(b) >= 1 {
+		gauge(bmcEventLoggingDesc, float64(b[0]>>3&1))
 	}
 
 	if target.config.SystemInfo {
@@ -463,6 +564,39 @@ func collectBMCDetails(ch chan<- prometheus.Metric, target ipmiTarget, answers m
 	}
 
 	return 1, nil
+}
+
+// collectSessions reports who has a login open: the user, how much they may do and, where the BMC gives it, the address they came from.
+// Logins that look the same are counted together.
+func collectSessions(ch chan<- prometheus.Metric, answers, known map[string][]byte) {
+	type session struct{ user, privilege, address string }
+
+	counts := map[session]int{}
+	for i := 1; i <= bmcDetailSessions; i++ {
+		// Its handle, two counts, the user's number, the privilege, the channel, and then for some BMCs the address. No handle is no login.
+		b := answers[bmcDetailSessionName(i)]
+		if len(b) < 5 || b[0] == 0 {
+			continue
+		}
+
+		// A name is padded with zeroes. A user whose name isn't known is given by number.
+		id := int(b[3] & 0x3f)
+		s := session{user: strings.TrimRight(string(known[bmcDetailUserName(id)]), "\x00")}
+		if s.user == "" {
+			s.user = "#" + strconv.Itoa(id)
+		}
+		if privilege := int(b[4] & 0x0f); privilege < len(bmcDetailPrivileges) {
+			s.privilege = bmcDetailPrivileges[privilege]
+		}
+		if len(b) >= 10 {
+			s.address = fmt.Sprintf("%d.%d.%d.%d", b[6], b[7], b[8], b[9])
+		}
+		counts[s]++
+	}
+
+	for s, count := range counts {
+		ch <- prometheus.MustNewConstMetric(bmcSessionsDesc, prometheus.GaugeValue, float64(count), s.user, s.privilege, s.address)
+	}
 }
 
 // bmcDetailUint is a number from its bytes, lowest first.
