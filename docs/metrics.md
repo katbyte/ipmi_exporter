@@ -169,16 +169,31 @@ Supermicro servers usually have them there; Supermicro JBOD shelves use bus
 `0x03`. `name` is the `psu` label, and defaults to the supply's place in the
 list. A supply that doesn't answer is left out.
 
-`power_supply_info: true` also asks each supply for its maker, model and serial.
-Some BMCs then drop the read that follows, so it is off by default.
+`power_supply_info: true` also reports what never changes about each supply: its maker, model, serial and revision, and what it is built for. It is off by default.
 
  - `ipmi_psu_input_watts` and `ipmi_psu_output_watts`
+ - `ipmi_psu_input_joules_total` and `ipmi_psu_output_joules_total`, the energy through the supply since the exporter first read it
  - `ipmi_psu_input_volts` and `ipmi_psu_input_amperes`
  - `ipmi_psu_output_volts` and `ipmi_psu_output_amperes`
  - `ipmi_psu_temperature_celsius`, with a `sensor` label
  - `ipmi_psu_fan_speed_rpm`
- - `ipmi_psu_info`, with `manufacturer`, `model` and `serial` labels, only with
-   `power_supply_info` on
+ - `ipmi_psu_fault`, with `group` and `fault` labels: `1` for each fault, warning or other flag the supply is raising, `0` for each it is not
+
+Only with `power_supply_info` on:
+
+ - `ipmi_psu_rated_input_watts` and `ipmi_psu_rated_output_watts`, the most the supply is built for
+ - `ipmi_psu_rated_input_volts_min` and `ipmi_psu_rated_input_volts_max`
+ - `ipmi_psu_rated_output_amperes`
+ - `ipmi_psu_rated_ambient_celsius_min` and `ipmi_psu_rated_ambient_celsius_max`
+ - `ipmi_psu_rated_temperature_celsius`, with a `sensor` label
+ - `ipmi_psu_temperature_warning_limit_celsius` and `ipmi_psu_output_amperes_warning_limit`, where the supply starts to warn
+ - `ipmi_psu_info`, with `manufacturer`, `model`, `serial`, `revision`, `pmbus_version`, `capability` and `fan_config` labels
+
+The watts are a snapshot taken at each scrape. The joules come from the supply's own running total, so `rate()` of them is the true average watts and `increase()` the energy used. They are added up between scrapes, so they start at zero when the exporter starts, and a gap too long to be sure of is left out: for a 1000 watt supply that is about a minute at the output and six at the input. A supply that doesn't give its rated power has no joules.
+
+The `group` of a fault is `summary`, `output_volts`, `output_amps`, `input`, `temperature`, `comms` or `fans`. `summary` has one flag for each of the others, so `ipmi_psu_fault{group="summary"} == 1` catches anything. A supply raises `unsupported_command` in `comms` when it is asked for something it doesn't have, and keeps it raised until it is power cycled; a supply of a kind this collector hasn't met may show it for that reason alone.
+
+What a supply is built for doesn't change, so it is asked for once and then once an hour. The info takes a minute or two to appear after the exporter starts.
 
 ## System event log (SEL) info
 
