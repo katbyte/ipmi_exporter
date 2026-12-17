@@ -249,6 +249,66 @@ func GetSensorData(ipmiOutput Result, excludeSensorIDs []int64) ([]SensorData, e
 	return result, err
 }
 
+// Empty says whether this is the result of a tool that was not run.
+func (r Result) Empty() bool {
+	return r.err == nil && len(r.output) == 0
+}
+
+// SensorThresholds are the readings at which the BMC calls a sensor's state a warning, critical or beyond repair, low side then high side. One
+// the sensor doesn't have is NaN.
+type SensorThresholds struct {
+	ID     int64
+	Name   string
+	Type   string
+	Unit   string
+	Values [6]float64
+}
+
+// GetSensorThresholds reads the thresholds from a sensor listing made with --output-sensor-thresholds. Sensors with none are left out.
+func GetSensorThresholds(ipmiOutput Result, excludeSensorIDs []int64) ([]SensorThresholds, error) {
+	if ipmiOutput.err != nil {
+		return nil, fmt.Errorf("%s: %s", ipmiOutput.err, ipmiOutput.output)
+	}
+
+	lines, err := csv.NewReader(bytes.NewReader(ipmiOutput.output)).ReadAll()
+	if err != nil {
+		return nil, err
+	}
+
+	var result []SensorThresholds
+	for _, line := range lines {
+		// The id, name, type, state, reading and unit, then the six thresholds, then the event.
+		if len(line) != 13 {
+			return nil, fmt.Errorf("unexpected sensor listing: %d fields", len(line))
+		}
+
+		data := SensorThresholds{Name: strings.ToValidUTF8(line[1], "\ufffd"), Type: line[2], Unit: line[5]}
+		if data.ID, err = strconv.ParseInt(line[0], 10, 64); err != nil {
+			return nil, err
+		}
+		if contains(excludeSensorIDs, data.ID) {
+			continue
+		}
+
+		found := false
+		for i, value := range line[6:12] {
+			data.Values[i] = math.NaN()
+			if value == "N/A" {
+				continue
+			}
+
+			if data.Values[i], err = strconv.ParseFloat(value, 64); err != nil {
+				return nil, err
+			}
+			found = true
+		}
+		if found {
+			result = append(result, data)
+		}
+	}
+	return result, nil
+}
+
 func GetCurrentPowerConsumption(ipmiOutput Result) (float64, error) {
 	if ipmiOutput.err != nil {
 		return -1, fmt.Errorf("%s: %s", ipmiOutput.err, ipmiOutput.output)

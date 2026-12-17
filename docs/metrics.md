@@ -18,6 +18,7 @@ These metrics provide data about the scrape itself:
    collectors are available and can be enabled or disabled in the config:
    - `ipmi`: collects IPMI sensor data. If it fails, sensor metrics (see below)
      will not be available
+   - `sensor-thresholds`: collects the readings at which each sensor's state changes. If it fails, sensor threshold metrics (see below) will not be available
    - `dcmi`: collects DCMI data, currently only power consumption. If it fails,
      power consumption metrics (see below) will not be available
    - `pmbus`: collects power supply readings. If it fails, power supply metrics
@@ -348,3 +349,13 @@ type is added as label (in addition to name and ID). Example:
 The state metric can take on three values. 0 means the sensor state is nominal. 1
 means the sensor is considered in `warning` state. Finally, 2 means the sensor is
 in `critical` state.
+
+## Sensor thresholds
+
+These metrics are only provided if the `sensor-thresholds` collector is enabled (it isn't by default).
+
+The metric `ipmi_sensor_threshold` is the reading at which the BMC changes a sensor's state, in the same unit as the sensor's own metric. Its `threshold` label is one of `lower_non_critical`, `lower_critical`, `lower_non_recoverable`, `upper_non_critical`, `upper_critical` and `upper_non_recoverable`; a sensor only has the ones its BMC sets. The `id` and `name` labels match the sensor's own metric, so the two can be joined:
+
+    ipmi_temperature_celsius > on(id, name) ipmi_sensor_threshold{threshold="upper_non_critical"}
+
+Thresholds are settings, so they are read once and then once an hour.
