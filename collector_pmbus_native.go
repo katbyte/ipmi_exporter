@@ -52,26 +52,21 @@ func (c PMBusNativeCollector) Collect(_ freeipmi.Result, ch chan<- prometheus.Me
 	}
 	defer CloseNativeClient(ctx, client)
 
-	answered := false
-	for i, ps := range supplies {
-		answers := map[uint8][]byte{}
-		for _, r := range pmbusReadsFor(target.config) {
-			// Ask the power supply through the BMC.
-			res, err := client.RawCommand(ctx, ipmitypes.NetFnAppRequest, 0x52, []byte{ps.Bus, ps.Address, r.length, r.command}, "MasterWriteRead")
-			if err != nil {
-				logger.Debug("Power supply did not answer", "target", targetName(target.host), "psu", pmbusName(i, ps), "command", r.command, "error", err)
-				continue
-			}
-			answers[r.command] = res.Response
-		}
-		if collectPowerSupply(ch, target.host, pmbusName(i, ps), ps, answers) {
-			answered = true
-		}
+	facts := pmbusFacts.due(target)
+	answers := make([]map[uint8][]byte, len(supplies))
+	for i := range answers {
+		answers[i] = map[uint8][]byte{}
 	}
-	if !answered {
-		logger.Error("No power supply answered", "target", targetName(target.host))
-		return 0, fmt.Errorf("no power supply answered")
+	for _, ask := range pmbusAsks(target, facts) {
+		// Ask the power supply through the BMC.
+		ps := supplies[ask.supply]
+		res, err := client.RawCommand(ctx, ipmitypes.NetFnAppRequest, 0x52, []byte{ps.Bus, ps.Address, ask.read.length, ask.read.command}, "MasterWriteRead")
+		if err != nil {
+			logger.Debug("Power supply did not answer", "target", targetName(target.host), "psu", pmbusName(ask.supply, ps), "command", ask.read.command, "error", err)
+			continue
+		}
+		answers[ask.supply][ask.read.command] = res.Response
 	}
 
-	return 1, nil
+	return collectPowerSupplies(ch, target, answers, facts)
 }
