@@ -24,6 +24,7 @@ These metrics provide data about the scrape itself:
      (see below) will not be available
    - `bmc`: collects BMC details. If it fails, BMC info metrics (see below)
      will not be available
+   - `bmc-details`: collects chassis faults, power-on hours, the BMC's clock and self test, the state of the event log, the watchdog, and what names the machine. If it fails, those metrics (see below) will not be available
    - `bmc-watchdog`: collects status of the watchdog. If it fails, BMC watchdog
      metrics (see below) will not be available
    - `chassis`: collects the current chassis power state (on/off). If it fails,
@@ -52,6 +53,29 @@ version). Example:
 
 **Note:** some systems do not expose the system's firmware version, in which
 case it will be exported as `"N/A"`.
+
+## BMC details
+
+These metrics are only provided if the `bmc-details` collector is enabled (it isn't by default). It asks the BMC directly, so it works over the network on BMCs where `bmc-watchdog` doesn't.
+
+ - `ipmi_chassis_fault`, with a `fault` label: `1` for each of `power_overload`, `power_interlock`, `main_power_fault`, `power_control_fault`, `intrusion`, `front_panel_lockout`, `drive_fault` and `cooling_fault` that is raised, `0` for each that is not
+ - `ipmi_chassis_last_power_event`, with an `event` label, and `ipmi_chassis_power_restore_policy`, with a `policy` label: `1` for the one that applies
+ - `ipmi_chassis_power_on_hours`
+ - `ipmi_bmc_clock_seconds`, the BMC's own clock. Compare it with `time()` to see how far off it is. `ipmi_bmc_clock_utc_offset_seconds` goes with it on BMCs that know their time zone
+ - `ipmi_bmc_self_test_passed`
+ - `ipmi_bmc_sessions_active` and `ipmi_bmc_session_slots`
+ - `ipmi_sel_overflow_state`, `1` when the event log is full and dropping events
+ - `ipmi_sel_last_addition_timestamp_seconds` and `ipmi_sel_last_erase_timestamp_seconds`, by the BMC's own clock
+ - the `ipmi_bmc_watchdog_*` metrics described below, unless `bmc-watchdog` is enabled as well
+ - `ipmi_lan_packets_total`, with a `kind` label. The BMC counts these in 16 bits, so they start over or stop at 65535
+
+Only with `system_info: true` in the module, since they never change:
+
+ - `ipmi_lan_info`, with `address_source`, `mac_address` and `vlan_id` labels
+ - `ipmi_lan_bad_password_threshold`, `ipmi_lan_bad_password_reset_seconds` and `ipmi_lan_lockout_seconds`
+ - `ipmi_system_info`, with the BMC's `device_id`, `product_id` and `guid`, and from the board's own record `board_date`, `board_manufacturer`, `board_product`, `board_serial`, `board_part_number`, `product_manufacturer`, `product_name`, `product_part_number`, `product_version`, `product_serial`, `asset_tag`, `chassis_part_number` and `chassis_serial`. Whatever the board leaves out is blank
+
+These are asked for once and then once an hour. The network port is taken to be the BMC's channel 1.
 
 ## BMC Watchdog
 

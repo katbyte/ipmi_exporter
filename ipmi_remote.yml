@@ -29,7 +29,7 @@ modules:
     # (collector_timeout * #-of-collectors) - size the Prometheus
     # scrape_interval/scrape_timeout accordingly.
     collector_timeout: 20s
-    # Available collectors are bmc, bmc-watchdog, ipmi, chassis, dcmi, sel,
+    # Available collectors are bmc, bmc-details, bmc-watchdog, ipmi, chassis, dcmi, sel,
     # sm-lan-mode and sm-fan
     # If _not_ specified, bmc, ipmi, chassis, and dcmi are used
     collectors:

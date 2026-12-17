@@ -86,6 +86,11 @@ func (c CollectorName) GetInstance() (collector, error) {
 			return PMBusNativeCollector{}, nil
 		}
 		return PMBusCollector{}, nil
+	case BMCDetailsCollectorName:
+		if *nativeIPMI {
+			return BMCDetailsNativeCollector{}, nil
+		}
+		return BMCDetailsCollector{}, nil
 	case IPMICollectorName:
 		if *nativeIPMI {
 			return IPMINativeCollector{}, nil
@@ -184,6 +189,9 @@ type IPMIConfig struct {
 	// PowerSupplyInfo also asks each supply for its maker, model and serial.
 	// Some BMCs then drop the read that follows, so it is off by default.
 	PowerSupplyInfo bool `yaml:"power_supply_info"`
+
+	// SystemInfo also has the bmc-details collector report what never changes: what names the machine, and how its network port is set up.
+	SystemInfo bool `yaml:"system_info"`
 	// Catches all undefined fields and must be empty after parsing.
 	XXX map[string]any `yaml:",inline"`
 }
