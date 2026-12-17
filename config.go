@@ -181,8 +181,7 @@ type IPMIConfig struct {
 	SELEvents []*IpmiSELEvent `yaml:"sel_events,omitempty"`
 
 	PowerSupplies []PowerSupplyConfig `yaml:"power_supplies,omitempty"`
-	// PowerSupplyInfo also asks each supply for its maker, model and serial.
-	// Some BMCs then drop the read that follows, so it is off by default.
+	// PowerSupplyInfo also reports what never changes about each supply: its maker, model, serial and revision, and what it is built for.
 	PowerSupplyInfo bool `yaml:"power_supply_info"`
 	// Catches all undefined fields and must be empty after parsing.
 	XXX map[string]any `yaml:",inline"`

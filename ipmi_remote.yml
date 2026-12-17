@@ -68,8 +68,8 @@ modules:
     - name: "2"
       bus: 0x07
       address: 0x7a
-    # Also report each supply's maker, model and serial. Some BMCs then drop
-    # the read that follows, so it is off unless set.
+    # Also report what never changes about each supply: its maker, model,
+    # serial and revision, and what it is built for. Off unless set.
     power_supply_info: false
   thatspecialhost:
     # Use these settings when scraped with module=thatspecialhost.
