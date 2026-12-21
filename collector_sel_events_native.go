@@ -15,7 +15,10 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"time"
 
+	ipmitypes "github.com/bougou/go-ipmi/pkg/types"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/prometheus-community/ipmi_exporter/freeipmi"
@@ -69,6 +72,10 @@ func (c SELEventsNativeCollector) Collect(_ freeipmi.Result, ch chan<- prometheu
 	res, err := client.GetSELEntries(ctx, 0)
 	if err != nil {
 		return 0, err
+	}
+
+	if target.config.LogSELEntries {
+		logSELEntries(target, selEntriesFromNative(res))
 	}
 
 	selEventByStateCount := map[string]float64{}
@@ -141,4 +148,22 @@ func (c SELEventsNativeCollector) Collect(_ freeipmi.Result, ch chan<- prometheu
 		)
 	}
 	return 1, nil
+}
+
+// selEntriesFromNative turns the BMC's records into entries. A record that is not a standard event keeps only its number and kind.
+func selEntriesFromNative(records []*ipmitypes.SEL) []selEntry {
+	entries := make([]selEntry, 0, len(records))
+	for _, r := range records {
+		e := selEntry{ID: int64(r.RecordID), Type: r.RecordType.String()}
+		if s := r.Standard; s != nil {
+			e.Logged = s.Timestamp.UTC().Format(time.RFC3339)
+			e.Sensor = fmt.Sprintf("%s #%d", s.SensorType, s.SensorNumber)
+			e.Type = s.SensorType.String()
+			e.State = string(s.EventSeverity())
+			e.Event = s.EventString()
+		}
+
+		entries = append(entries, e)
+	}
+	return entries
 }

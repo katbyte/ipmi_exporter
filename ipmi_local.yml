@@ -23,3 +23,6 @@ modules:
     sel_events:
       - name: correctable_memory_error
         regex: Correctable memory error.*
+    # Also write each new SEL entry to the exporter's own log, one line each,
+    # for a log shipper to pass on. Off unless set.
+    log_sel_entries: false
