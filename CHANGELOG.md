@@ -2,9 +2,11 @@
 
 Releases of [katbyte/ipmi_exporter](https://github.com/katbyte/ipmi_exporter), tagged `v<upstream version>-kt.<n>`. Each is upstream's master of the day plus the changes listed. "Ours" was written here; "upstream pull" is an open upstream pull request copied in before they merged it.
 
-## next
+## [1.10.1-kt.3](https://github.com/katbyte/ipmi_exporter/releases/tag/v1.10.1-kt.3) / 2026-12-20
 
-* [FEATURE] Ours: `sel-events` writes each new event log entry to the exporter's log, for a log shipper; turn on with `log_sel_entries`
+On the same upstream master as 1.10.1-kt.1.
+
+* [FEATURE] Ours: `sel-events` writes each new event log entry to the exporter's log, for a log shipper; turn on with `log_sel_entries` [#11](https://github.com/katbyte/ipmi_exporter/pull/11)
 
 ## [1.10.1-kt.2](https://github.com/katbyte/ipmi_exporter/releases/tag/v1.10.1-kt.2) / 2026-12-16
 
