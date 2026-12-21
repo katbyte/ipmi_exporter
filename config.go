@@ -197,6 +197,8 @@ type IPMIConfig struct {
 	CustomArgs       map[CollectorName][]string `yaml:"custom_args"`
 
 	SELEvents []*IpmiSELEvent `yaml:"sel_events,omitempty"`
+	// LogSELEntries has the sel-events collector write each new event log entry to the exporter's own log, for a log shipper to pass on.
+	LogSELEntries bool `yaml:"log_sel_entries"`
 
 	PowerSupplies []PowerSupplyConfig `yaml:"power_supplies,omitempty"`
 	// PowerSupplyInfo also reports what never changes about each supply: its maker, model, serial and revision, and what it is built for.

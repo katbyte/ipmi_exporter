@@ -78,6 +78,10 @@ func (c SELEventsCollector) Collect(result freeipmi.Result, ch chan<- prometheus
 		return 0, err
 	}
 
+	if target.config.LogSELEntries {
+		logSELEntries(target, selEntriesFromFreeIPMI(events))
+	}
+
 	selEventByStateCount := map[string]float64{}
 	selEventByNameCount := map[string]float64{}
 	selEventByNameTimestamp := map[string]float64{}

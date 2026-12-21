@@ -230,6 +230,10 @@ also next aggregated metrics will be exported:
     ipmi_sel_events_count_by_state{state="Nominal"} 10
     ipmi_sel_events_count_by_state{state="Warning"} 5
 
+With `log_sel_entries: true` in the module, each entry that is new since the last scrape is also written to the exporter's own log as one line, for a log shipper to pass on. `logged` is when the BMC logged it, in UTC. The first scrape after a start writes nothing, so a restart does not write the whole log again:
+
+    level=INFO msg="Event log entry" target=10.0.0.5 id=3 logged=2026-12-02T10:00:00Z sensor="CPU Temp" type=Temperature state=Critical event="Upper Critical - going high"
+
 ## Supermicro LAN mode setting
 
 This metric is only provided if the `sm-lan-mode` collector is enabled (it
